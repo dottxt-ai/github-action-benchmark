@@ -204,7 +204,7 @@ function buildComment(benchName, curSuite, prevSuite, expandableDetails = true) 
         '',
         expandableDetails ? '<details>' : '',
         '',
-        `Previous: ${prevSuite.commit.id}`,
+        `Previous: ${prevSuite ? prevSuite.commit.id : 'no previous results'}`,
         `Current: ${curSuite.commit.id}`,
         '',
         `| Benchmark suite | Current | Previous | Ratio |`,
@@ -212,13 +212,13 @@ function buildComment(benchName, curSuite, prevSuite, expandableDetails = true) 
     ];
     for (const current of curSuite.benches) {
         let line;
-        const prev = prevSuite.benches.find((i) => i.name === current.name);
+        const prev = prevSuite === null || prevSuite === void 0 ? void 0 : prevSuite.benches.find((i) => i.name === current.name);
         if (prev) {
             const ratio = getRatio(curSuite.tool, prev, current);
             line = `| \`${current.name}\` | ${strVal(current)} | ${strVal(prev)} | \`${floatStr(ratio)}\` |`;
         }
         else {
-            line = `| \`${current.name}\` | ${strVal(current)} | | |`;
+            line = `| \`${current.name}\` | ${strVal(current)} | — | — |`;
         }
         lines.push(line);
     }
@@ -530,12 +530,12 @@ async function writeBenchmark(bench, config) {
         : await writeBenchmarkToGitHubPages(bench, config);
     // Put this after `git push` for reducing possibility to get conflict on push. Since sending
     // comment take time due to API call, do it after updating remote branch.
+    await handleComment(name, bench, prevBench, config);
+    await handleSummary(name, bench, prevBench, config);
     if (prevBench === null) {
         core.debug('Alert check was skipped because previous benchmark result was not found');
     }
     else {
-        await handleComment(name, bench, prevBench, config);
-        await handleSummary(name, bench, prevBench, config);
         await handleAlert(name, bench, prevBench, config);
     }
 }
