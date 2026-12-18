@@ -272,8 +272,9 @@ function buildReportComment(
     results: Alert[],
     benchName: string,
     curSuite: Benchmark,
-    prevSuite: Benchmark,
+    prevSuite: Benchmark | null,
     cc: string[],
+    newBenchmarks: BenchmarkResult[] = [],
 ): string {
     // Do not show benchmark name if it is the default value 'Benchmark'.
     const benchmarkText = benchName === 'Benchmark' ? '' : ` **'${benchName}'**`;
@@ -282,12 +283,18 @@ function buildReportComment(
         '',
         `For benchmark${benchmarkText}.`,
         '',
-        `Previous commit: ${prevSuite.commit.id}`,
+        `Previous commit: ${prevSuite?.commit.id ?? 'no previous results'}`,
         `Current commit: ${curSuite.commit.id}`,
     ];
 
     lines.push(...RESULT_TABLE_HEADER);
     pushResultLines(results, lines);
+    if (newBenchmarks.length > 0) {
+        lines.push('', '### New benchmarks (no previous result):', ...RESULT_TABLE_HEADER);
+        for (const current of newBenchmarks) {
+            lines.push(`| \`${current.name}\` | ${strVal(current)} | — | — |`);
+        }
+    }
     lines.push('', commentFooter());
 
     if (cc.length > 0) {
@@ -302,9 +309,10 @@ function buildAlertComment(
     gains: Alert[],
     benchName: string,
     curSuite: Benchmark,
-    prevSuite: Benchmark,
+    prevSuite: Benchmark | null,
     threshold: number,
     cc: string[],
+    newBenchmarks: BenchmarkResult[] = [],
 ): string {
     // Do not show benchmark name if it is the default value 'Benchmark'.
     const benchmarkText = benchName === 'Benchmark' ? '' : ` for **'${benchName}'**`;
@@ -312,9 +320,11 @@ function buildAlertComment(
     const lines = [
         `# Performance Report${benchmarkText}`,
         '',
-        `Benchmark result(s) exceed ratio of \`${thresholdString}\`.`,
+        losses.length + gains.length > 0
+            ? `Benchmark result(s) exceed ratio of \`${thresholdString}\`.`
+            : 'New benchmark results are available without a previous baseline.',
         '',
-        `Previous commit: ${prevSuite.commit.id}`,
+        `Previous commit: ${prevSuite?.commit.id ?? 'no previous results'}`,
         `Current commit: ${curSuite.commit.id}`,
     ];
 
@@ -335,6 +345,17 @@ function buildAlertComment(
         ]);
         lines.push(...RESULT_TABLE_HEADER);
         pushResultLines(losses, lines);
+    }
+
+    if (newBenchmarks.length > 0) {
+        lines.push(...[
+            '',
+            '### New benchmarks (no previous result):',
+        ]);
+        lines.push(...RESULT_TABLE_HEADER);
+        for (const current of newBenchmarks) {
+            lines.push(`| \`${current.name}\` | ${strVal(current)} | — | — |`);
+        }
     }
 
     // Footer
@@ -377,7 +398,7 @@ async function handleComment(benchName: string, curSuite: Benchmark, prevSuite: 
     await leaveComment(curSuite.commit.id, body, `${benchName} Summary`, githubToken);
 }
 
-async function handleAlert(benchName: string, curSuite: Benchmark, prevSuite: Benchmark, config: Config) {
+async function handleAlert(benchName: string, curSuite: Benchmark, prevSuite: Benchmark | null, config: Config) {
     const { alertThreshold, githubToken, commentOnAlert, failOnAlert, alertCommentCcUsers, failThreshold } = config;
 
     if (!commentOnAlert && !failOnAlert) {
@@ -385,20 +406,32 @@ async function handleAlert(benchName: string, curSuite: Benchmark, prevSuite: Be
         return;
     }
 
-    const [losses, gains] = findAlerts(curSuite, prevSuite, alertThreshold);
+    const [losses, gains] = prevSuite ? findAlerts(curSuite, prevSuite, alertThreshold) : [[], []];
+    const newBenchmarks = curSuite.benches.filter(
+        (current) => !prevSuite || !prevSuite.benches.some((previous) => previous.name === current.name),
+    );
     const alerts = [...losses, ...gains];
-    if (alerts.length === 0) {
-        core.debug('No performance alert found happily');
+    if (alerts.length === 0 && newBenchmarks.length === 0) {
+        core.debug('No performance alert or new benchmark found');
         return;
     }
 
     let body = '';
     if (alertThreshold === 0) {
         core.debug(`Alert threshold is 0. Leaving report with ${alerts.length} alerts`);
-        body = buildReportComment(alerts, benchName, curSuite, prevSuite, alertCommentCcUsers);
+        body = buildReportComment(alerts, benchName, curSuite, prevSuite, alertCommentCcUsers, newBenchmarks);
     } else {
         core.debug(`Found ${alerts.length} alerts`);
-        body = buildAlertComment(losses, gains, benchName, curSuite, prevSuite, alertThreshold, alertCommentCcUsers);
+        body = buildAlertComment(
+            losses,
+            gains,
+            benchName,
+            curSuite,
+            prevSuite,
+            alertThreshold,
+            alertCommentCcUsers,
+            newBenchmarks,
+        );
     }
 
     let message = body;
@@ -656,11 +689,7 @@ export async function writeBenchmark(bench: Benchmark, config: Config) {
     // comment take time due to API call, do it after updating remote branch.
     await handleComment(name, bench, prevBench, config);
     await handleSummary(name, bench, prevBench, config);
-    if (prevBench === null) {
-        core.debug('Alert check was skipped because previous benchmark result was not found');
-    } else {
-        await handleAlert(name, bench, prevBench, config);
-    }
+    await handleAlert(name, bench, prevBench, config);
 }
 
 async function handleSummary(benchName: string, currBench: Benchmark, prevBench: Benchmark | null, config: Config) {
